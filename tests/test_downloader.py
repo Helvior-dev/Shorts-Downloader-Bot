@@ -10,7 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from aiogram import Bot
 from aiogram.types import InputMediaPhoto, InputMediaVideo
+from aiohttp.test_utils import TestClient, TestServer
 
 import downloader
 from handlers.commands import command_help_handler, command_start_handler
@@ -321,6 +323,49 @@ class DownloadTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(bot_module, "BOT_TOKEN", "test-token"):
                 with self.assertRaisesRegex(RuntimeError, "ALLOWED_USERS is empty"):
                     await bot_module.main()
+
+    async def test_webhook_requires_secret_and_stays_registered(self):
+        bot_module = importlib.import_module("bot")
+        calls, replied, client = [], asyncio.Event(), None
+        update = {"update_id": 1, "message": {
+            "message_id": 1, "date": 0, "chat": {"id": 1, "type": "private"},
+            "from": {"id": 1, "is_bot": False, "first_name": "Test"},
+            "text": "https://youtube.com/shorts/test",
+        }}
+
+        async def fake_api(_bot, method, request_timeout=None):
+            calls.append(method)
+            if type(method).__name__ == "SendMessage":
+                replied.set()
+            return True
+
+        async def fake_server(app):
+            nonlocal client
+            client = TestClient(TestServer(app))  # Loopback only, unlike the real server.
+            await client.start_server()
+            return SimpleNamespace(cleanup=client.close)
+
+        async def send_updates():
+            secret = next(call.secret_token for call in calls if type(call).__name__ == "SetWebhook")
+            self.assertEqual((await client.post("/webhook", json=update)).status, 401)
+            response = await client.post("/webhook", json=update,
+                                         headers={"X-Telegram-Bot-Api-Secret-Token": secret})
+            self.assertEqual(response.status, 200)
+            await asyncio.wait_for(replied.wait(), 1)  # Updates are handled in the background.
+
+        with patch.dict(os.environ, {"ALLOWED_USERS": "1", "RENDER_EXTERNAL_URL": "https://bot.example"}), \
+             patch.object(bot_module, "BOT_TOKEN", "123456:test-token"), \
+             patch.object(Bot, "__call__", fake_api), \
+             patch.object(bot_module, "start_web_server", fake_server), \
+             patch.object(bot_module, "wait_for_sigterm", send_updates), \
+             patch.object(bot_module, "self_pinger_task", AsyncMock()), \
+             patch.object(bot_module, "clean_temp_directories_task", AsyncMock()):
+            await bot_module.main()
+
+        # No DeleteWebhook on shutdown: the next message has to wake the service.
+        self.assertEqual([type(call).__name__ for call in calls], ["SetMyCommands", "SetWebhook", "SendMessage"])
+        self.assertEqual(calls[1].url, "https://bot.example/webhook")
+        self.assertIn("Unsupported link", calls[2].text)
 
     async def test_stale_cleanup_skips_other_and_recent_directories(self):
         bot_module = importlib.import_module("bot")
