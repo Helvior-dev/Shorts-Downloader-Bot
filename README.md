@@ -37,8 +37,8 @@ Python dependencies are listed in `requirements.txt`.
 
 1. **Clone the repository:**
    ```bash
-    git clone https://github.com/Helvior-dev/Shrot-Downloader-Bot.git
-    cd Shrot-Downloader-Bot
+    git clone https://github.com/Helvior-dev/Shorts-Downloader-Bot.git
+    cd Shorts-Downloader-Bot
    ```
 
 2. **Configure environment variables:**
